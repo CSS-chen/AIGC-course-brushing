@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>视频进度上报控制台</title>
+<style>
+:root{
+  --bg:#0f1115;--panel:#171a21;--panel2:#1e222b;--line:#2a2f3a;
+  --fg:#e6e9ef;--muted:#8b93a7;--accent:#4f8cff;--ok:#39c07a;--err:#ff5d5d;--warn:#f0b429;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:14px/1.55 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif}
+.wrap{max-width:1120px;margin:0 auto;padding:clamp(16px,3vw,26px) clamp(12px,3vw,18px) 70px}
+h1{font-size:clamp(18px,3vw,20px);margin:0 0 4px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.card h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));gap:10px}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+input{background:var(--panel2);border:1px solid var(--line);color:var(--fg);
+  border-radius:8px;padding:7px 9px;font:inherit;font-size:13px;width:100%;min-width:0}
+input:focus{outline:none;border-color:var(--accent)}
+button{background:var(--panel2);border:1px solid var(--line);color:var(--fg);
+  border-radius:8px;padding:7px 13px;font:inherit;font-size:13px;cursor:pointer;transition:.15s}
+button:hover{border-color:var(--accent);color:#fff}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(1.1)}
+button.danger:hover{border-color:var(--err);color:var(--err)}
+.task{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.task .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.task .row input[type=text]{flex:1 1 240px;min-width:0}
+.task .row input[type=number]{width:clamp(72px,18vw,92px)}
+.task .tag{font-size:12px;color:var(--muted);min-width:30px}
+.bar{height:6px;background:#0c0e13;border-radius:99px;overflow:hidden;margin-top:10px}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#4f8cff,#39c07a);transition:width .3s}
+.meta{font-size:12px;color:var(--muted);margin-top:7px;display:flex;gap:14px;flex-wrap:wrap}
+.st{font-weight:600}
+.st.idle{color:var(--muted)}.st.waiting{color:var(--warn)}.st.running{color:var(--accent)}
+.st.done{color:var(--ok)}.st.stopped{color:var(--warn)}.st.error{color:var(--err)}
+pre{background:#0c0e13;border:1px solid var(--line);border-radius:8px;padding:10px;
+  max-height:200px;overflow:auto;font-size:12px;margin:8px 0 0;white-space:pre-wrap;word-break:break-all}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.toast{position:fixed;right:18px;bottom:18px;background:var(--panel2);border:1px solid var(--line);
+  padding:10px 15px;border-radius:10px;opacity:0;transition:.3s;pointer-events:none}
+.toast.show{opacity:1}
+details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
+@media (max-width:640px){
+  .card{padding:12px}
+  .task .row button{flex:1 1 auto}
+  .task .row input[type=number]{flex:1 1 28%}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>视频观看进度上报控制台</h1>
+  <div class="sub">并发任务 · 支持同时刷多个视频</div>
+
+  <div class="card">
+    <h2>全局配置</h2>
+    <div class="grid">
+      <label class="f">BASE_URL<input id="g_base_url"></label>
+      <label class="f">CLASS_ID<input id="g_class_id"></label>
+      <label class="f">COOKIE<input id="g_cookie" placeholder="抓包整串复制"></label>
+      <label class="f">FILE_PATH<input id="g_file_path"></label>
+      <label class="f">COURSE_RESOURCE_ID<input id="g_course_resource_id"></label>
+      <label class="f">并发任务数<input id="g_max_concurrency" type="number" min="1" max="20"></label>
+      <label class="f">请求超时(秒)<input id="g_timeout" type="number" min="1"></label>
+      <label class="f">失败重试次数<input id="g_retry" type="number" min="1"></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>任务列表 <button id="addTask" style="margin-left:auto">+ 新增任务</button></h2>
+    <div id="tasks"></div>
+  </div>
+
+  <div class="actions">
+    <button class="primary" id="save">保存配置</button>
+    <button class="primary" id="runAll">全部运行</button>
+    <button class="danger" id="stopAll">全部停止</button>
+  </div>
+
+  <div id="toast" class="toast"></div>
+</div>
+<script>
+const GFIELDS = ['base_url','class_id','cookie','file_path','course_resource_id',
+                 'max_concurrency','timeout','retry'];
+const NUMFIELDS = new Set(['max_concurrency','timeout','retry']);
+const STEXT = {idle:'空闲',waiting:'排队中',running:'运行中',done:'已完成',stopped:'已停止',error:'出错'};
+
+let tasks = [];
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function toast(msg){
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._t); t._t = setTimeout(()=>t.classList.remove('show'), 1600);
+}
+
+async function api(url, body){
+  const opt = body
+    ? {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)}
+    : undefined;
+  const r = await fetch(url, opt);
+  return await r.json();
+}
+
+function newTask(){
+  return {id: Math.random().toString(36).slice(2,10), video_record_id:'',
+          start_time:0, end_time:1191, interval:6, sleep:0};
+}
+
+function renderTasks(){
+  const box = $('#tasks');
+  box.innerHTML = '';
+  tasks.forEach((t, i) => {
+    const el = document.createElement('div');
+    el.className = 'task';
+    el.dataset.id = t.id;
+    el.innerHTML = `
+      <div class="row">
+        <span class="tag">#${i+1}</span>
+        <input type="text" class="f-vid" placeholder="VIDEO_RECORD_ID" value="${esc(t.video_record_id)}">
+        <input type="number" class="f-start" title="起始秒" value="${esc(t.start_time)}">
+        <input type="number" class="f-end" title="结束秒(视频总时长)" value="${esc(t.end_time)}">
+        <input type="number" class="f-interval" title="区间跨度(秒)" value="${esc(t.interval)}">
+        <input type="number" class="f-sleep" step="0.1" title="每包间隔(秒)" value="${esc(t.sleep)}">
+        <button class="primary act-run">运行</button>
+        <button class="act-stop">停止</button>
+        <button class="danger act-del">删除</button>
+      </div>
+      <div class="bar"><i></i></div>
+      <div class="meta">
+        <span class="st idle">空闲</span>
+        <span class="cnt">0/0</span>
+        <span class="okc"></span>
+        <span class="cur"></span>
+      </div>
+      <details><summary>日志</summary><pre class="log"></pre></details>
+    `;
+    const q = s => el.querySelector(s);
+    q('.f-vid').addEventListener('input', e => t.video_record_id = e.target.value.trim());
+    q('.f-start').addEventListener('input', e => t.start_time = Math.max(0, +e.target.value || 0));
+    q('.f-end').addEventListener('input', e => t.end_time = +e.target.value || 0);
+    q('.f-interval').addEventListener('input', e => t.interval = Math.max(1, +e.target.value || 6));
+    q('.f-sleep').addEventListener('input', e => t.sleep = Math.max(0, +e.target.value || 0));
+    q('.act-run').addEventListener('click', async () => {
+      await saveConfig(); const r = await api('/api/run', {ids:[t.id]});
+      if(!r.ok) toast(r.msg || '无法运行');
+    });
+    q('.act-stop').addEventListener('click', () => api('/api/stop', {ids:[t.id]}));
+    q('.act-del').addEventListener('click', () => {
+      api('/api/stop', {ids:[t.id]});
+      tasks = tasks.filter(x => x.id !== t.id);
+      renderTasks();
+    });
+    box.appendChild(el);
+  });
+}
+
+async function poll(){
+  try{
+    const st = await api('/api/status');
+    document.querySelectorAll('.task').forEach(el => {
+      const s = st[el.dataset.id];
+      if(!s) return;
+      const stEl = el.querySelector('.st');
+      stEl.textContent = STEXT[s.status] || s.status;
+      stEl.className = 'st ' + s.status;
+      el.querySelector('.cnt').textContent = `${s.done}/${s.total}`;
+      el.querySelector('.okc').textContent = `成功 ${s.ok} · 失败 ${s.fail}`;
+      el.querySelector('.cur').textContent = s.current || '';
+      const pct = s.total ? Math.min(100, s.done / s.total * 100) : 0;
+      el.querySelector('.bar > i').style.width = pct + '%';
+      const pre = el.querySelector('.log');
+      const txt = (s.logs || []).join('\n');
+      if(pre.dataset.t !== txt){
+        pre.textContent = txt; pre.dataset.t = txt; pre.scrollTop = pre.scrollHeight;
+      }
+    });
+  }catch(e){ /* 忽略瞬时错误 */ }
+  setTimeout(poll, 1000);
+}
+
+function collect(){
+  const cfg = {};
+  GFIELDS.forEach(k => {
+    const el = document.getElementById('g_' + k);
+    if(!el) return;
+    cfg[k] = NUMFIELDS.has(k) ? (+el.value || 0) : el.value.trim();
+  });
+  cfg.tasks = tasks.map(t => ({...t}));
+  return cfg;
+}
+
+async function saveConfig(){
+  await api('/api/config', collect());
+  toast('已保存');
+}
+
+async function init(){
+  const cfg = await api('/api/config');
+  GFIELDS.forEach(k => {
+    const el = document.getElementById('g_' + k);
+    if(el) el.value = cfg[k] ?? '';
+  });
+  tasks = Array.isArray(cfg.tasks) ? cfg.tasks.map(t => ({...t})) : [];
+  if(!tasks.length) tasks.push(newTask());
+  renderTasks();
+  poll();
+}
+
+$('#addTask').onclick = () => { tasks.push(newTask()); renderTasks(); };
+$('#save').onclick = saveConfig;
+$('#runAll').onclick = async () => { await saveConfig(); await api('/api/run', {ids:null}); toast('已开始运行'); };
+$('#stopAll').onclick = () => api('/api/stop', {ids:null});
+
+init();
+</script>
+</body>
+</html>
